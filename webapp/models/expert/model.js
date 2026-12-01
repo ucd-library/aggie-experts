@@ -339,7 +339,7 @@ class ExpertModel extends BaseModel {
       if (!Array.isArray(g.relatedBy)) {
         g.relatedBy = [g.relatedBy];
       }
-      return g.relatedBy.some(related => related['is-visible'] && related['inheres_in']);
+      return g.relatedBy.some(related => related['is-visible'] && related['inheres_in'] === doc['@id']);
     });
 
     // by default, filter out hidden works/grants if not requested to include them, or if not admin/expert
