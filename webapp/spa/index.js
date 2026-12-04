@@ -40,6 +40,7 @@ app.use((req, res, next) => {
 
 require('./models/robots').middleware(app);
 require('./models/sitemap').middleware(app);
+require('./models/page-seo').middleware(app);
 
 // setup static routes
 require('./controllers/static')(app);

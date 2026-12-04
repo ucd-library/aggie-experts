@@ -107,11 +107,14 @@ class ExpertModel extends BaseModel {
         if (node['@type'].includes('Person')) {
           let personSeo = this.to_seo(node) || {};
           personSeo['@type'] = personSeo['@type'] || 'Person';
-          if (!personSeo['@id'] && (node['@id'] || node.identifier)) {
-            personSeo['@id'] = node['@id'] || node.identifier;
+          // absolute urls, so crawlers can resolve them
+          const profileUrl = typeof node['@id'] === 'string' && node['@id'].startsWith('expert/') ?
+            'https://experts.ucdavis.edu/' + node['@id'] : null;
+          if (!personSeo['@id'] && (profileUrl || node['@id'] || node.identifier)) {
+            personSeo['@id'] = profileUrl || node['@id'] || node.identifier;
           }
-          if (!personSeo.url && (node.url || node.hasURL || node['@id'])) {
-            personSeo.url = node.url || node.hasURL || node['@id'];
+          if (!personSeo.url && (profileUrl || node.url || node.hasURL)) {
+            personSeo.url = profileUrl || node.url || node.hasURL;
           }
           seo["@graph"].push(personSeo);
         }

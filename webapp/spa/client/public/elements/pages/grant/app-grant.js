@@ -10,6 +10,7 @@ import "@ucd-lib/theme-elements/ucdlib/ucdlib-icon/ucdlib-icon";
 import '@ucd-lib/theme-elements/ucdlib/ucdlib-md/ucdlib-md.js';
 import '../../components/contributor-row.js';
 import '../../utils/app-icons.js';
+import utils from '../../../lib/utils/index.js';
 
 
 export default class AppGrant extends Mixin(LitElement)
@@ -129,6 +130,7 @@ export default class AppGrant extends Mixin(LitElement)
     let otherContributors = [];
 
     this.grantName = grantGraph.name?.split('§')?.shift()?.trim() || '';
+    utils.setPageTitle(this.grantName);
     this.awardedBy = grantGraph.assignedBy?.name || '';
     this.grantNumber = grantGraph.sponsorAwardId || '';
     this.grantAdmin = grantGraph.assignedBy?.name || '';
