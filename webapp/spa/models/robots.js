@@ -17,6 +17,7 @@ Disallow: /fin/admin/
 Disallow: /fcrepo/rest/
 Disallow: /grant
 Disallow: /work
+Disallow: /page-seo
     `;
 
     app.get('/robots.txt', (req, res) => {

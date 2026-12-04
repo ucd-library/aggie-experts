@@ -2,6 +2,24 @@ const SchemaModel = require('../models/SchemaModel');
 
 class Utils {
   /**
+   * @method setPageTitle
+   * @description set document.title, suffixed with the site name.
+   * With no name, resets to the site name.
+   *
+   * @param {String} name page specific title
+   *
+   * @return {String} the title that was set
+   */
+  setPageTitle(name='') {
+    const siteName = 'Aggie Experts';
+    name = (name || '').trim();
+    if( !name ) document.title = siteName;
+    else if( name.includes(siteName) ) document.title = name;
+    else document.title = `${name} | ${siteName}`;
+    return document.title;
+  }
+
+  /**
    * @method asArray
    * @description given a record object, return a key as an array.
    * If the key doesn't exist, the array will be empty.  Singletons will
