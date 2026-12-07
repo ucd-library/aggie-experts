@@ -24,7 +24,7 @@ Disallow: /page-seo
       res.set('Content-Type', 'text/plain');
       res.send(`User-agent: * 
 ${allow}
-Crawl-delay: 30
+Crawl-delay: 1
 
 Sitemap: https://experts.ucdavis.edu/sitemap.xml`
       );
