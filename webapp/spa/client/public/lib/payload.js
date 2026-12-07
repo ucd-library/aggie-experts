@@ -24,7 +24,8 @@ const ID_ORDER = [
   'availability',
   'dateFrom',
   'dateTo',
-  'browseCounts'
+  'browseCounts',
+  'pagePath'
 ];
 
 let inst = new PayloadUtils({

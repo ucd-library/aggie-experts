@@ -52,7 +52,7 @@ export default class FinApp extends Mixin(LitElement)
   constructor() {
     super();
     this.appRoutes = APP_CONFIG.appRoutes;
-    this._injectModel('AppStateModel', 'ExpertModel');
+    this._injectModel('AppStateModel', 'ExpertModel', 'PageSeoModel');
 
     window.addEventListener("resize", this._onResize.bind(this));
 
@@ -139,6 +139,19 @@ export default class FinApp extends Mixin(LitElement)
     }
   }
 
+  /**
+   * @method updated
+   * @description lit lifecycle, resets document.title on page change.
+   * Expert, work, and grant pages set their own title once loaded.
+   *
+   * @param {Map} props changed properties
+   */
+  updated(props) {
+    if( !props.has('page') ) return;
+    if( ['loading', 'expert', 'work', 'grant'].includes(this.page) ) return;
+    utils.setPageTitle(this.page === 'faq' ? 'Aggie Experts FAQ' : '');
+  }
+
   async firstUpdated() {
     this._onAppStateUpdate(await this.AppStateModel.get());
 
@@ -208,6 +221,9 @@ export default class FinApp extends Mixin(LitElement)
     this.pathInfo = e.location.pathname.split('/media')[0];
 
     await this._updateScrollPosition(page, nextRouteKey);
+
+    // server rendered seo head on first load
+    if( this.currentRouteKey ) this.PageSeoModel.updateHead(window.location.pathname);
 
     this.currentRouteKey = nextRouteKey;
 

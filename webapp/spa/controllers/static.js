@@ -7,12 +7,7 @@ const esClient = require('../../lib/es-client.js');
 const { config : commonsConfig, logger, ORG_LOOKUP } = require('@ucd-lib/experts-commons');
 const crypto = require('crypto');
 
-// for seo
-let experts = require('../../models/expert/index.js');
-let works = require('../../models/work/index.js');
-let grants = require('../../models/grant/index.js');
-const getFaqJsonLd = require('../models/faq-jsonld.js');
-const getFooterJsonLd = require('../models/footer-jsonld.js');
+const pageSeo = require('../models/page-seo.js');
 
 let jsBundleHash = '';
 
@@ -103,89 +98,41 @@ module.exports = async (app) => {
     },
 
     template : async (req, res, next) => {
-      let pageJsonLd = '';
-      let urlParts = req.originalUrl.split('/').filter(p => p ? true : false);
+      const seo = await pageSeo.get(req.originalUrl);
 
-      let workId, grantId, expertId;
-      let workRegex = /^\/work\/.+\/publication\/[a-zA-Z0-9-]+(?!\.[a-zA-Z]+)$/;
-      let grantRegex = /^\/grant\/.+\/grant\/[a-zA-Z0-9-]+(?!\.[a-zA-Z]+)$/;
-      let expertRegex = /^\/expert\/[^.]+$/;
-      let faqRegex = /^\/faq(?!\.[a-zA-Z]+)$/;
-
-      let isWork = req.originalUrl.match(workRegex);
-      let isGrant = req.originalUrl.match(grantRegex)
-      let isExpert = req.originalUrl.match(expertRegex);
-      let isFaq = req.originalUrl.match(faqRegex);
-
-      try {
-        if( isWork ) {
-          workId = urlParts.slice(1).join('/').split('?')[0];
-          pageJsonLd = await works.model.seo(workId);
-        } else if( isGrant ) {
-          grantId = urlParts.slice(1).join('/').split('?')[0];
-          pageJsonLd = await grants.model.seo(grantId);
-        } else if( isExpert ) {
-          expertId = 'expert/' + urlParts[1].split('?')[0];
-          pageJsonLd = await experts.model.seo(expertId);
-        } else if( isFaq ) {
-          pageJsonLd = await getFaqJsonLd();
-        }
-      } catch(e) {
-        // ignore and let client handle 404 if needed
-      }
-
-      const footerJsonLd = getFooterJsonLd();
-      const jsonld = mergeJsonLd([footerJsonLd, pageJsonLd]);
-
-      return next({title: 'Aggie Experts', gaId: config.client.gaId, jsonld, jsBundleHash});
+      return next({
+        title: escapeTemplateValue(escapeHtml(seo.title)),
+        description: escapeTemplateValue(escapeHtml(seo.description)),
+        canonical: seo.canonical ? escapeTemplateValue(`<link rel="canonical" href="${escapeHtml(seo.canonical)}">`) : '',
+        gaId: config.client.gaId,
+        jsonld: escapeTemplateValue(seo.jsonld),
+        jsBundleHash
+      });
     }
   });
 
-  function mergeJsonLd(jsonLdSources=[]) {
-    const graph = [];
-    const dedupeSet = new Set();
-
-    jsonLdSources
-      .filter(Boolean)
-      .forEach(source => {
-        const nodes = getJsonLdNodes(source);
-
-        nodes.forEach(node => {
-          const dedupeKey = getJsonLdNodeKey(node);
-          if( dedupeSet.has(dedupeKey) ) return;
-
-          dedupeSet.add(dedupeKey);
-          graph.push(node);
-        });
-      });
-
-    if( !graph.length ) return '';
-
-    return JSON.stringify({
-      '@context': 'https://schema.org',
-      '@graph': graph
-    }).replace(/</g, '\\u003c');
+  /**
+   * @description Escape text for use in html content or attributes.
+   * @param {String} value - text to escape
+   * @returns {String}
+   */
+  function escapeHtml(value='') {
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
-  function getJsonLdNodes(source) {
-    try {
-      const value = typeof source === 'string' ? JSON.parse(source) : source;
-      if( !value || typeof value !== 'object' ) return [];
-
-      if( Array.isArray(value['@graph']) ) return value['@graph'];
-      if( value['@type'] ) return [value];
-
-      return [];
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function getJsonLdNodeKey(node) {
-    if( node?.['@id'] ) return `id:${node['@id']}`;
-    if( node?.['@type'] ) return `type:${node['@type']}:${JSON.stringify(node)}`;
-
-    return `node:${JSON.stringify(node)}`;
+  /**
+   * @description Escape $ so String.replace in spa-router-middleware inserts text literally.
+   * Otherwise patterns like $& or $' corrupt the html.
+   * @param {String} value - template value
+   * @returns {String}
+   */
+  function escapeTemplateValue(value='') {
+    return String(value).replace(/\$/g, '$$$$');
   }
 
   function loadJsBundleHash(assetsDir) {

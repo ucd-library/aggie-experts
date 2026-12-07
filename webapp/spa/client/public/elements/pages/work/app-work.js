@@ -115,6 +115,7 @@ export default class AppWork extends Mixin(LitElement)
     let contactsGraph = (e.payload['@graph'] || []).filter(g => g['@id'] !== this.workId);
 
     this.workName = workGraph.title || '';
+    utils.setPageTitle(this.workName);
     this.workType = utils.getCitationType(workGraph.type) || '';
 
     let authors = workGraph.author || [];

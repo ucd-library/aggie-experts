@@ -128,9 +128,13 @@ export default class AppExpert extends Mixin(LitElement)
     }
 
     let modified = e.modifiedWorks || e.modifiedGrants;
-    if( expertId === this.expertId && !modified ) return;
+    if( expertId === this.expertId && !modified ) {
+      utils.setPageTitle(this.expertName);
+      return;
+    }
 
     this._reset();
+    utils.setPageTitle();
 
     if( (this.expertEditing === expertId && expertId.length > 0) || APP_CONFIG.user?.expertId === expertId ) this.canEdit = true;
     if( !this.isAdmin && APP_CONFIG.user?.expertId !== expertId) this.canEdit = false;
@@ -177,6 +181,7 @@ export default class AppExpert extends Mixin(LitElement)
     this.elementsUserId = graphRoot.identifier?.filter(i => i.includes('ark:/87287/d7mh2m/user'))?.[0]?.split('/')?.pop() || '';
 
     this.expertName = graphRoot.hasName?.given + (graphRoot.hasName?.middle ? ' ' + graphRoot.hasName.middle : '') + ' ' + graphRoot.hasName?.family;
+    utils.setPageTitle(this.expertName);
 
     // max 500 characters, unless 'show me more' is clicked
     this.introduction = graphRoot.overview || '';

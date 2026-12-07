@@ -17,13 +17,14 @@ Disallow: /fin/admin/
 Disallow: /fcrepo/rest/
 Disallow: /grant
 Disallow: /work
+Disallow: /page-seo
     `;
 
     app.get('/robots.txt', (req, res) => {
       res.set('Content-Type', 'text/plain');
       res.send(`User-agent: * 
 ${allow}
-Crawl-delay: 30
+Crawl-delay: 1
 
 Sitemap: https://experts.ucdavis.edu/sitemap.xml`
       );
