@@ -191,7 +191,8 @@ export default class AppExpert extends Mixin(LitElement)
     this.truncateIntroduction = this.introduction.length > 500;
     this.truncateResearchInterests = this.introduction.length + this.researchInterests.length > 500;
 
-    this.roles = graphRoot.contactInfo?.filter(c => c['isPreferred'] === true && c.hasTitle && c.hasOrganizationalUnit).map(c => {
+    // title or dept may be hidden for privacy
+    this.roles = [].concat(graphRoot.contactInfo || []).filter(c => c['isPreferred'] === true && (c.hasTitle || c.hasOrganizationalUnit)).map(c => {
 
       let emails = [];
       if( c.hasEmail && Array.isArray(c.hasEmail) ) {
