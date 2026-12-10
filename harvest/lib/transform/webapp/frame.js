@@ -534,7 +534,10 @@ function simplifiedExpert(expertNode) {
     "contactInfo": contactInfoEntry ? [contactInfoEntry] : [],
     "hasOrganizationalUnit": hasOrganizationalUnit,
     "is-visible": expertNode["is-visible"],
-    "identifier": expertNode.identifier,
+    // never copy email identifiers into works/grants
+    "identifier": expertNode.identifier ?
+      [].concat(expertNode.identifier).filter(i => !String(i).startsWith('mailto:')) :
+      undefined,
     "orcidId": expertNode.orcidId,
     "name": name
   };

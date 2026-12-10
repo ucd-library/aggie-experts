@@ -1123,8 +1123,8 @@ return html`
           ${this.roles.map(
           (role) => html`
             <div class="role">
-            <div ?hidden="${!role.title}">
-              <p class="title-dept">${role.title}${role.department ? ', ' + role.department : ''}</p>
+            <div ?hidden="${!role.title && !role.department}">
+              <p class="title-dept">${[role.title, role.department].filter(Boolean).join(', ')}</p>
             </div>
             <div ?hidden="${!role.emails.length}">
               ${role.emails.map(

@@ -3,6 +3,7 @@ const { browse_endpoint, item_endpoint } = require('../middleware/index.js')
 const { public_or_is_user } = require('../middleware/index.js')
 
 const WorkModel = require('./model.js');
+const ExpertModel = require('../expert/model.js');
 const model = new WorkModel();
 
 function subselect(req, res, next) {
@@ -19,6 +20,8 @@ function subselect(req, res, next) {
     params.admin = req.user?.roles?.includes('admin') || expertId === req?.user?.attributes?.expertId;
 
     res.thisDoc = model.subselect(res.thisDoc, params);
+    // hide data the public UI never shows
+    if( !params.admin ) ExpertModel.stripNonPublic(res.thisDoc);
     next();
   } catch (e) {
     res.status(e.status || 500).json({error:e.message});

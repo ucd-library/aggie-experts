@@ -34,17 +34,54 @@ function joinNonEmpty(parts, sep = ', ') {
   return (parts || []).filter(v => v != null && String(v).trim() !== '').join(sep);
 }
 
+/**
+ * @description Check if an ODR listing field is marked private.
+ * IAM uses 'N' on the *WwwFlag fields to hide a value from the web.
+ * @param {Object} listing ODR directory listing
+ * @param {String} field field prefix, ie 'email', 'dept', 'title'
+ * @returns {Boolean}
+ */
+function isOdrFieldPrivate(listing, field) {
+  return listing?.[`${field}WwwFlag`] === 'N';
+}
+
+/**
+ * @description Record ODR email/dept/title flags as privacy attributes.
+ * Adds one entry per flag present on each listing.
+ * @param {Array} listings ODR directory listings
+ * @param {Array} privacyAttributes array to push entries onto
+ * @returns {Array} privacyAttributes
+ */
+function recordOdrPrivacy(listings = [], privacyAttributes = []) {
+  for (const l of listings) {
+    for (const field of ['email', 'dept', 'title']) {
+      const flag = l?.[`${field}WwwFlag`];
+      if (!flag) continue;
+      privacyAttributes.push({
+        name: `odr-${field}-privacy`,
+        level: flag === 'N' ? 'private' : 'public',
+        value: flag,
+        listingOrder: l.listingOrder
+      });
+    }
+  }
+  return privacyAttributes;
+}
+
 function buildOdrDisplayName(lastName, firstName, listing) {
   const left = `${lastName}, ${firstName}`;
-  const right = joinNonEmpty([listing?.title, listing?.deptName], ', ');
+  const right = joinNonEmpty([
+    isOdrFieldPrivate(listing, 'title') ? null : listing?.title,
+    isOdrFieldPrivate(listing, 'dept') ? null : listing?.deptName
+  ], ', ');
   return joinNonEmpty([left, right], ' § ');
 }
 
 // Approximate SPARQL’s ODR “public/usable” gates by WWW flags
 function hasUsableOdr(listing) {
   if (!listing) return false;
-  // SPARQL treats presence of a title as making the ODR listing usable regardless of titleWwwFlag.
-  const hasTitle = Boolean(listing.title && String(listing.title).trim() !== '');
+  // A title only counts when not marked private
+  const hasTitle = Boolean(listing.title && String(listing.title).trim() !== '' && !isOdrFieldPrivate(listing, 'title'));
   // Website still requires explicit WWW flag 'Y' to be considered usable
   const hasWeb   = listing.website && listing.websiteWwwFlag === 'Y';
   // Dept alone no longer triggers an ODR vcard; must have title or website.
@@ -60,33 +97,18 @@ function hasUsableOdr(listing) {
   return usable;
 }
 
-// Mirror SPARQL-ish PPS visibility logic from directory listings flags.
+/**
+ * @description Derive PPS email/dept/title visibility from ODR listing flags.
+ * If any listing marks a field private ('N'), the PPS value is hidden too.
+ * @param {Array} listings ODR directory listings
+ * @returns {Object} {emailVisible, deptVisible, titleVisible}
+ */
 function derivePpsVisibility(listings = []) {
-  // Defaults match SPARQL behavior: if we *don’t* see a hiding rule, treat as visible.
-  let emailVisible = true;
-  let deptVisible  = true;
-  let titleVisible = true;
-
-  for (const l of listings) {
-    // email: if any listing says "N" *and* does not provide an email value, hide PPS email
-    if (l?.emailWwwFlag === 'N') {
-      // SPARQL checks a NOT EXISTS on value; approximate by lack of l.email
-      if (!l.email) emailVisible = false;
-    }
-
-    // dept: if any listing says "N" and lacks both code & name, hide PPS dept
-    if (l?.deptWwwFlag === 'N') {
-      const hasDeptValues = !!(l?.deptName && l?.deptCode);
-      if (!hasDeptValues) deptVisible = false;
-    }
-
-    // title: if any listing says "N" and lacks a title value, hide PPS title
-    if (l?.titleWwwFlag === 'N') {
-      if (!l?.title) titleVisible = false;
-    }
-  }
-
-  return { emailVisible, deptVisible, titleVisible };
+  return {
+    emailVisible: !listings.some(l => isOdrFieldPrivate(l, 'email')),
+    deptVisible:  !listings.some(l => isOdrFieldPrivate(l, 'dept')),
+    titleVisible: !listings.some(l => isOdrFieldPrivate(l, 'title'))
+  };
 }
 
 function run(expertId, profile, cdl, ucopVocab) {
@@ -122,6 +144,9 @@ function run(expertId, profile, cdl, ucopVocab) {
   const isHSEmployee = jsonpath.value(profile, '$["@graph"][0].isHSEmployee') || false;
   const pronouns     = jsonpath.value(profile, '$["@graph"][0].directory.displayName.preferredPronouns');
 
+  const directoryListings = jsonpath.value(profile, '$["@graph"][0].directory.listings') || [];
+  recordOdrPrivacy(directoryListings, privacyAttributes);
+
   const ppsAssociations   = jsonpath.value(profile, '$["@graph"][0].ppsAssociations') || [];
   // SPARQL construct requires a matching iam:ppsAssociations blank node providing assocRank, titleOfficialName, titleCode, deptCode, deptOfficialName.
   // Mirror by gating: if none present with all required fields, emit empty result.
@@ -143,8 +168,6 @@ function run(expertId, profile, cdl, ucopVocab) {
       privacyAttributes
     }; // gate to empty result if no viable PPS associations
   }
-
-  const directoryListings = jsonpath.value(profile, '$["@graph"][0].directory.listings') || [];
 
   // ODR visibility gate (SPARQL sets ?odr_is_visible via nameWwwFlag=N ⇒ false)
   const odrNameWwwFlag = jsonpath.value(profile, '$["@graph"][0].directory.displayName.nameWwwFlag');
@@ -297,7 +320,7 @@ function run(expertId, profile, cdl, ucopVocab) {
   if (cdlResearchInterests) expert["http://schema.library.ucdavis.edu/schema#researchInterests"] = [{ "@value": cdlResearchInterests }];
   if (cdlTeachingSummary)  expert["http://schema.library.ucdavis.edu/schema#teachingSummary"]   = [{ "@value": cdlTeachingSummary }];
 
-  // --- schema:identifier (gate mailto like SPARQL using ppsEmailVisible)
+  // --- schema:identifier (mailto hidden when ODR email private)
   const { emailVisible: ppsEmailVisible, deptVisible: ppsDeptVisible, titleVisible } = derivePpsVisibility(directoryListings);
   const identifiers = [
     { "@id": expertUri },
@@ -338,12 +361,17 @@ function run(expertId, profile, cdl, ucopVocab) {
     let ucopPrefLabel = ucopVocabArray.find(code => code['@id'] === pps.titleCode);
     if (ucopPrefLabel) ucopPrefLabel = ucopPrefLabel.prefLabel;
     const trimmedOfficialTitle = (pps.titleOfficialName || '').replace(/\s-.*$/, '');
+    // only include title/dept in name when public
+    const ppsNameSuffix = joinNonEmpty([
+      titleVisible ? (ucopPrefLabel || pps.titleDisplayName) : null,
+      ppsDeptVisible ? pps.deptDisplayName : null
+    ], ', ');
 
     const ppsContact = {
       "@id": `ark:/87287/d7c08j/user/${iamId}#pps-${pps.assocRank + 10}`,
       "@type": ["http://www.w3.org/2006/vcard/ns#Individual"],
       "http://schema.org/name": [
-        { "@value": `${formattedLastName}, ${formattedFirstName} § ${ucopPrefLabel || pps.titleDisplayName}, ${pps.deptDisplayName}` }
+        { "@value": joinNonEmpty([`${formattedLastName}, ${formattedFirstName}`, ppsNameSuffix], ' § ') }
       ],
       "http://schema.library.ucdavis.edu/schema#isPreferred": [
         { "@type": "http://www.w3.org/2001/XMLSchema#boolean", "@value": String(ppsPreferred) }
@@ -357,7 +385,7 @@ function run(expertId, profile, cdl, ucopVocab) {
     if (ppsEmailVisible && !isHSEmployee && email) {
       ppsContact["http://www.w3.org/2006/vcard/ns#hasEmail"] = [{ "@id": `mailto:${email}` }];
     }
-    if (pps.deptCode && pps.deptDisplayName) {
+    if (ppsDeptVisible && pps.deptCode && pps.deptDisplayName) {
       ppsContact["http://www.w3.org/2006/vcard/ns#hasOrganizationalUnit"] = [
         { "@id": `ark:/87287/d7c08j/dept/${pps.deptCode}` }
       ];
@@ -409,7 +437,7 @@ function run(expertId, profile, cdl, ucopVocab) {
           odrContact["http://www.w3.org/2006/vcard/ns#hasEmail"] = [{ "@id": `mailto:${odrEmail}` }];
         }
       }
-      if (listing.deptCode && listing.deptName) {
+      if (listing.deptCode && listing.deptName && !isOdrFieldPrivate(listing, 'dept')) {
         odrContact["http://www.w3.org/2006/vcard/ns#hasOrganizationalUnit"] = [
           { "@id": `ark:/87287/d7c08j/dept/odr/${listing.deptCode}` }
         ];
@@ -419,7 +447,7 @@ function run(expertId, profile, cdl, ucopVocab) {
           "http://www.w3.org/2006/vcard/ns#title": [{ "@value": listing.deptName }]
         });
       }
-      if (listing.title) { // removed titleWwwFlag gate to always emit expected title node
+      if (listing.title && !isOdrFieldPrivate(listing, 'title')) {
         const tid = `ark:/87287/d7c08j/position/odr/${md5(listing.title)}`;
         odrContact["http://www.w3.org/2006/vcard/ns#hasTitle"] = [{ "@id": tid }];
         pushUniqueById(result, {
@@ -450,7 +478,8 @@ function run(expertId, profile, cdl, ucopVocab) {
       { "@type": "http://www.w3.org/2001/XMLSchema#boolean", "@value": "false" }
     ],
     "http://schema.org/name": [
-      { "@value": `${cdlUserLastName || formattedLastName}, ${cdlUserFirstName || formattedFirstName} § ${cdlPosition || ""}, ${cdlDepartment || ""}` }
+      // CDL position/dept follow the ODR privacy flags
+      { "@value": `${cdlUserLastName || formattedLastName}, ${cdlUserFirstName || formattedFirstName} § ${(titleVisible && cdlPosition) || ""}, ${(ppsDeptVisible && cdlDepartment) || ""}` }
     ],
     "http://vivoweb.org/ontology/core#rank": [
       { "@type": "http://www.w3.org/2001/XMLSchema#integer", "@value": "20" }

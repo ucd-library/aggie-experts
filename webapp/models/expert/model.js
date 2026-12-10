@@ -30,6 +30,59 @@ class ExpertModel extends BaseModel {
     super(name);
   }
 
+  /**
+   * @method publicContactInfo
+   * @description Filter vcards to what the public UI shows.
+   * Keeps preferred vcards and the URLs of the rank 20 (CDL) vcard.
+   * @param {Object|Array} contactInfo expert contactInfo
+   * @returns {Array} filtered contactInfo
+   */
+  static publicContactInfo(contactInfo) {
+    const out = [];
+    for( const c of [].concat(contactInfo || []) ) {
+      if( c?.isPreferred === true ) {
+        out.push(c);
+      } else if( c?.rank === 20 && c.hasURL ) {
+        out.push({ '@id': c['@id'], '@type': c['@type'], isPreferred: c.isPreferred, rank: c.rank, hasURL: c.hasURL });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * @method stripNonPublic
+   * @description Remove data the public UI never shows from an api doc.
+   * Drops _metadata (file path holds the email), non-preferred vcards,
+   * and recomputes the root contactInfo.hasEmail from preferred vcards.
+   * @param {Object} doc expert, work, grant or search hit document
+   * @returns {Object} doc
+   */
+  static stripNonPublic(doc) {
+    if( !doc || typeof doc !== 'object' ) return doc;
+    delete doc._metadata;
+
+    let preferredEmails = [];
+    // search hits carry graph nodes in _inner_hits
+    for( const node of [...(doc['@graph'] || []), ...(doc._inner_hits || [])] ) {
+      const types = [].concat(node?.['@type'] || []);
+      if( !node?.contactInfo || !(types.includes('Expert') || node['@id'] === doc['@id']) ) continue;
+      node.contactInfo = ExpertModel.publicContactInfo(node.contactInfo);
+      if( node['@id'] === doc['@id'] ) {
+        preferredEmails = node.contactInfo
+          .filter(c => c.isPreferred === true && c.hasEmail)
+          .sort((a, b) => (a.rank || 100) - (b.rank || 100))
+          .flatMap(c => [].concat(c.hasEmail));
+      }
+    }
+
+    // root summary email, only from preferred vcards
+    if( doc.contactInfo && !Array.isArray(doc.contactInfo) ) {
+      if( preferredEmails.length ) doc.contactInfo.hasEmail = preferredEmails[0];
+      else delete doc.contactInfo.hasEmail;
+    }
+    return doc;
+  }
+
   grantRole() {
     return new GrantRole(this);
   }
@@ -81,6 +134,10 @@ class ExpertModel extends BaseModel {
         s[key] = node[key];
       }
     });
+    // never copy email identifiers into works/grants
+    if (s.identifier) {
+      s.identifier = [].concat(s.identifier).filter(i => !String(i).startsWith('mailto:'));
+    }
     return s;
   }
 
@@ -140,7 +197,10 @@ class ExpertModel extends BaseModel {
 
     seo['@type'] = 'Person';
     seo.name = node?.label;
-    seo.identifier = node?.identifier;
+    // never publish email identifiers in page json-ld
+    if (node?.identifier) {
+      seo.identifier = [].concat(node.identifier).filter(i => !String(i).startsWith('mailto:'));
+    }
 
     let description = [];
     if( node.overview ) description.push(node.overview);
@@ -533,6 +593,11 @@ class ExpertModel extends BaseModel {
     }
 
     doc['@graph'] = [...expert, ...works, ...grants]
+
+    // hide data the public UI never shows
+    if( !options.admin ) {
+      ExpertModel.stripNonPublic(doc);
+    }
     return doc;
   }
 

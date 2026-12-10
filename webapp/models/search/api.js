@@ -192,6 +192,11 @@ router.get(
         }
       }
 
+      // hide data the public UI never shows
+      if( !req.user?.roles?.includes('admin') ) {
+        (find.hits || []).forEach(hit => ExpertModel.stripNonPublic(hit));
+      }
+
       res.send(find);
     } catch (err) {
       res.status(400).send('Invalid request');

@@ -139,6 +139,10 @@ function expertSnippet(node) {
 	fields.forEach(key => {
 		if (node[key]) out[key] = node[key];
 	});
+	// never copy email identifiers into works/grants
+	if (out.identifier) {
+		out.identifier = [].concat(out.identifier).filter(i => !String(i).startsWith('mailto:'));
+	}
 
 	return out;
 }
