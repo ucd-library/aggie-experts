@@ -328,8 +328,9 @@ Key views (all in `etl_reporting`, joining `api."user"` where needed):
   triggering behavior.
 - The ETL deliberately runs in two phases to ensure cross-user RDF relationships in
   CaskFS are complete before the webapp transform reads them.
-- Celery workers scale independently from the Dagster scheduler/daemon. Production runs
-  3 workers; dev runs 2. Add workers to increase extract parallelism.
+- Celery workers scale independently from the Dagster scheduler/daemon. Each worker runs
+  1 task at a time; production and dev run 10 workers, local-dev runs 3. Add workers
+  (compose `--scale` / k8s `replicas`) to increase extract parallelism.
 - To run a single-user realtime refresh, trigger `etl_users_job` from the Dagster UI
   for the desired partition.
 - Superset dashboards are the primary ETL monitoring tool. For detailed run logs, use

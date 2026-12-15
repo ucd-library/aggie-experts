@@ -3,7 +3,11 @@ execution:
     broker: pyamqp://guest:guest@rabbitmq:5672//
     backend: rpc://
     config_source:
-      worker_concurrency: 5
+      # Hard limit of 1 task per worker. Parallelism is controlled by the
+      # number of worker containers (docker compose --scale) or k8s replicas.
+      worker_concurrency: 1
+      # Do not reserve queued tasks while busy; leave them for idle workers.
+      worker_prefetch_multiplier: 1
 
       worker_redirect_stdouts: false
       worker_hijack_root_logger: false

@@ -28,7 +28,7 @@ All services run in the same network. The auth gateway is the only public entry 
 | **anduin-gateway** | `ae-anduin-gateway` (custom) | `:4000` | OIDC auth + reverse proxy to all services |
 | **dagster-ui** | `project-anduin` | `:3000` → `/dagster` | Dagster web UI |
 | **dagster-daemon** | `project-anduin` | — | Scheduler, sensor runner |
-| **dagster-celery-worker** | `project-anduin` + harvest | — | Task execution workers (×2 dev, ×3 prod) |
+| **dagster-celery-worker** | `project-anduin` + harvest | — | Task execution workers, 1 task each (×3 local-dev, ×10 dev, ×10 prod) |
 | **rabbitmq** | RabbitMQ | `:5672` | Celery task broker |
 | **caskfs-ui** | `caskfs` | `:3001` → `/cask` | CaskFS file store + RDF graph |
 | **superset** | `superset` | `:8088` → `/superset` | ETL dashboards |
@@ -124,7 +124,10 @@ executor=celery_executor.configured({
 })
 ```
 
-Worker count: ×2 in dev (microk8s), ×3 in production (Docker Compose). Each worker
+Each worker runs a single task at a time (`worker_concurrency: 1` in
+`dagster/celery_config.yaml`); parallelism is controlled only by the worker count:
+×3 in local-dev, ×10 in dev (microk8s replicas), ×10 in production (Docker Compose
+`--scale`). Each worker
 mounts the shared CaskFS volume and the GCP service account, so all workers share the
 same artifact store.
 
