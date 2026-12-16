@@ -20,6 +20,7 @@ import { logger, getYearWeek } from '@ucd-lib/experts-commons';
 import PgClient from '../pg-client.js';
 import PgJsonld from '../pg-jsonld.js';
 import ApiUser from './user.js';
+import { withTxnRetry, seedLookupUris, sortedUnique, byKey } from './txn.js';
 
 const NAME_SUFFIX_RE = /^(jr|sr|ii|iii|iv)$/;
 /**
@@ -283,19 +284,17 @@ class MivApi {
   // Upserts
   // --------------------------------------------------------------------------
 
+  /**
+   * @description Upsert a single grant row. Any new grant_type uris must
+   * already be seeded (see seedLookupUris in load()) so the grant_type_ids
+   * lookup resolves them.
+   *
+   * @param {Object} client pg client
+   * @param {Object} row grant record from buildGrantRecord()
+   * @param {String} yearWeek current year_week string
+   * @returns {Promise}
+   */
   async upsertGrant(client, row, yearWeek) {
-    // Seed any new grant types we haven't seen before.
-    for (const grantTypeUri of row.grant_type_uris) {
-      if (grantTypeUri) {
-        await client.query(
-          `INSERT INTO ${this.schema}.grant_type (uri, label)
-           VALUES ($1, $1)
-           ON CONFLICT (uri) DO NOTHING`,
-          [grantTypeUri]
-        );
-      }
-    }
-
     await client.query(
       `INSERT INTO ${this.schema}."grant"
         (grant_id, title, sponsor_id, sponsor_name, total_award_amount,
@@ -331,6 +330,19 @@ class MivApi {
     );
   }
 
+  /**
+   * @description Replace this expert's expert_grant_role rows for a grant.
+   * Must be called after upsertGrant() for the same grant in the same
+   * transaction: the grant row lock serializes concurrent replacements. Any
+   * new role_type uris must already be seeded (see seedLookupUris in load()).
+   * Roles are written in role_id order for consistent locking.
+   *
+   * @param {Object} client pg client
+   * @param {String} grantId grant id
+   * @param {Object[]} roles role records from resolveRoleExpertIds()
+   * @param {String} expertId expert id of the user being loaded
+   * @returns {Promise}
+   */
   async replaceGrantRoles(client, grantId, roles, expertId) {
     // Delete this expert's roles and any orphaned rows with no expert linkage
     // (NULL expert_id), which come from old-style harvests before proper
@@ -341,19 +353,7 @@ class MivApi {
       [grantId, expertId]
     );
 
-    // Seed any new role types.
-    for (const role of roles) {
-      if (role.role_type_uri) {
-        await client.query(
-          `INSERT INTO ${this.schema}.role_type (uri, label)
-           VALUES ($1, $1)
-           ON CONFLICT (uri) DO NOTHING`,
-          [role.role_type_uri]
-        );
-      }
-    }
-
-    for (const role of roles) {
+    for (const role of [...roles].sort(byKey('role_id'))) {
       await client.query(
         `INSERT INTO ${this.schema}.expert_grant_role
           (role_id, grant_id, expert_id, role_type_id, is_visible)
@@ -382,8 +382,53 @@ class MivApi {
   // --------------------------------------------------------------------------
 
   /**
-   * Load the MIV projection (user identity + grants + roles) into postgres
-   * for a single user.
+   * @description Read and normalize the grant files for a user into
+   * { grantRecord, roles } entries, de-duplicated by grant_id and sorted by
+   * grant_id. Concurrent loads for co-investigators share grant rows, so every
+   * load must lock them in the same order to avoid deadlocks. Role expert ids
+   * are resolved later, inside the transaction, against the user name map.
+   *
+   * @param {Object[]} grantFiles file entries with a `path` to an ae-std rel file
+   * @returns {Promise<Object[]>} sorted array of { grantRecord, roles }
+   */
+  async buildGrantEntries(grantFiles=[]) {
+    const byId = new Map();
+
+    for (const file of grantFiles) {
+      let grantDoc = await PgJsonld.readJson(file.path);
+      if (!grantDoc) continue;
+
+      // ae-std rel files are JSON arrays; normalize first.
+      if (Array.isArray(grantDoc)) {
+        grantDoc = this.normalizeAeStdGrantDoc(grantDoc);
+        if (!grantDoc) continue;
+      }
+
+      const grantRecord = this.buildGrantRecord(grantDoc);
+      if (!grantRecord?.grant_id) continue;
+
+      byId.set(grantRecord.grant_id, {
+        grantRecord,
+        roles: this.buildGrantRoles(grantDoc)
+      });
+    }
+
+    return [...byId.values()].sort((a, b) => byKey('grant_id')(a.grantRecord, b.grantRecord));
+  }
+
+  /**
+   * @description Load the MIV projection (user identity + grants + roles)
+   * into postgres for a single user.
+   *
+   * All file reads happen before the transaction opens. Inside the
+   * transaction, lookup uris are seeded first (sorted), then grants are
+   * upserted in grant_id order. The transaction is retried on deadlock.
+   *
+   * @param {Object} opts
+   * @param {String} opts.user user email
+   * @param {Object} [opts.metadata={}] parsed metadata.json for the user
+   * @param {Object[]} [opts.files=[]] personAeStd + grant file entries
+   * @returns {Promise}
    */
   async load({ user, metadata={}, files=[] }) {
     const pgClient = new PgClient();
@@ -402,39 +447,26 @@ class MivApi {
     const yearWeek = getYearWeek({allValues: true, asString: true}).yearWeek;
 
     try {
-      await pgClient.query('BEGIN');
+      const entries = await this.buildGrantEntries(grantFiles);
+      const grantTypeUris = sortedUnique(entries.flatMap(e => e.grantRecord.grant_type_uris));
+      const roleTypeUris  = sortedUnique(entries.flatMap(e => e.roles.map(r => r.role_type_uri)));
 
-      await this.user.upsertUser(pgClient, userRecord, yearWeek);
+      await withTxnRetry(pgClient, async client => {
+        await seedLookupUris(client, `${this.schema}.grant_type`, grantTypeUris);
+        await seedLookupUris(client, `${this.schema}.role_type`, roleTypeUris);
 
-      const userNameMap = await this.buildUserNameMap(pgClient);
+        await this.user.upsertUser(client, userRecord, yearWeek);
 
-      for (const file of grantFiles) {
-        let grantDoc = await PgJsonld.readJson(file.path);
-        if (!grantDoc) continue;
+        const userNameMap = await this.buildUserNameMap(client);
 
-        // ae-std rel files are JSON arrays; normalize first.
-        if (Array.isArray(grantDoc)) {
-          grantDoc = this.normalizeAeStdGrantDoc(grantDoc);
-          if (!grantDoc) continue;
+        for (const { grantRecord, roles } of entries) {
+          const resolvedRoles = this.resolveRoleExpertIds(roles, userNameMap);
+          await this.upsertGrant(client, grantRecord, yearWeek);
+          await this.replaceGrantRoles(client, grantRecord.grant_id, resolvedRoles, userRecord.expert_id);
         }
+      }, { logContext: { user, projection: 'miv' } });
 
-        const grantRecord = this.buildGrantRecord(grantDoc);
-        if (!grantRecord?.grant_id) continue;
-
-        const roles = this.resolveRoleExpertIds(
-          this.buildGrantRoles(grantDoc),
-          userNameMap
-        );
-
-        await this.upsertGrant(pgClient, grantRecord, yearWeek);
-        await this.replaceGrantRoles(pgClient, grantRecord.grant_id, roles, userRecord.expert_id);
-      }
-
-      await pgClient.query('COMMIT');
-      logger.info({ user, grantCount: grantFiles.length }, 'MIV postgres load completed');
-    } catch (error) {
-      await pgClient.query('ROLLBACK');
-      throw error;
+      logger.info({ user, grantCount: entries.length }, 'MIV postgres load completed');
     } finally {
       await pgClient.end();
     }

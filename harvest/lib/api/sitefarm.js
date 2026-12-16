@@ -29,6 +29,7 @@ import { logger, getYearWeek } from '@ucd-lib/experts-commons';
 import PgClient from '../pg-client.js';
 import PgJsonld from '../pg-jsonld.js';
 import ApiUser from './user.js';
+import { withTxnRetry, seedLookupUris, sortedUnique, byKey } from './txn.js';
 
 class SitefarmApi {
   /**
@@ -244,19 +245,17 @@ class SitefarmApi {
   // Upserts
   // --------------------------------------------------------------------------
 
+  /**
+   * @description Upsert a single work row. Any new work_type uris must already
+   * be seeded (see seedLookupUris in load()) so the work_type_ids lookup
+   * resolves them.
+   *
+   * @param {Object} client pg client
+   * @param {Object} row work record from buildWorkRecord()
+   * @param {String} yearWeek current year_week string
+   * @returns {Promise}
+   */
   async upsertWork(client, row, yearWeek) {
-    // Seed any new work types we haven't seen before.
-    for (const workTypeUri of row.work_type_uris) {
-      if (workTypeUri) {
-        await client.query(
-          `INSERT INTO ${this.schema}.work_type (uri, label)
-           VALUES ($1, $1)
-           ON CONFLICT (uri) DO NOTHING`,
-          [workTypeUri]
-        );
-      }
-    }
-
     await client.query(
       `INSERT INTO ${this.schema}."work"
         (work_id, title, issued, issued_date, container_title, volume, page, doi,
@@ -296,21 +295,22 @@ class SitefarmApi {
     );
   }
 
+  /**
+   * @description Replace all expert_work_role rows for a work. Must be called
+   * after upsertWork() for the same work in the same transaction: the work row
+   * lock serializes concurrent replacements. Any new role_type uris must
+   * already be seeded (see seedLookupUris in load()). Roles are written in
+   * role_id order for consistent locking.
+   *
+   * @param {Object} client pg client
+   * @param {String} workId work id
+   * @param {Object[]} roles role records from buildWorkRoles()
+   * @returns {Promise}
+   */
   async replaceWorkRoles(client, workId, roles) {
     await client.query(`DELETE FROM ${this.schema}.expert_work_role WHERE work_id = $1`, [workId]);
 
-    for (const role of roles) {
-      if (role.role_type_uri) {
-        await client.query(
-          `INSERT INTO ${this.schema}.role_type (uri, label)
-           VALUES ($1, $1)
-           ON CONFLICT (uri) DO NOTHING`,
-          [role.role_type_uri]
-        );
-      }
-    }
-
-    for (const role of roles) {
+    for (const role of [...roles].sort(byKey('role_id'))) {
       await client.query(
         `INSERT INTO ${this.schema}.expert_work_role
           (role_id, work_id, expert_id, role_type_id, is_visible, is_favourite,
@@ -346,13 +346,57 @@ class SitefarmApi {
   // --------------------------------------------------------------------------
 
   /**
-   * Load the sitefarm projection (expert profile + works) into postgres for a
-   * single user. Mirrors MivApi.load but reads expert fields from
-   * ae-std/person.jsonld and walks the work files passed in.
+   * @description Read and normalize the work files for a user into
+   * { workRecord, roles } entries, de-duplicated by work_id and sorted by
+   * work_id. Concurrent loads for co-authors share work rows, so every load
+   * must lock them in the same order to avoid deadlocks.
+   *
+   * @param {Object[]} workFiles file entries with a `path` to an ae-std rel file
+   * @returns {Promise<Object[]>} sorted array of { workRecord, roles }
+   */
+  async buildWorkEntries(workFiles=[]) {
+    const byId = new Map();
+
+    for (const file of workFiles) {
+      let workDoc = await PgJsonld.readJson(file.path);
+      if (!workDoc) continue;
+
+      // ae-std rel files are JSON arrays; normalize first.
+      if (Array.isArray(workDoc)) {
+        workDoc = this.normalizeAeStdWorkDoc(workDoc);
+        if (!workDoc) continue;
+      }
+
+      const workRecord = this.buildWorkRecord(workDoc);
+      if (!workRecord?.work_id) continue;
+
+      byId.set(workRecord.work_id, {
+        workRecord,
+        roles: this.buildWorkRoles(workDoc)
+      });
+    }
+
+    return [...byId.values()].sort((a, b) => byKey('work_id')(a.workRecord, b.workRecord));
+  }
+
+  /**
+   * @description Load the sitefarm projection (expert profile + works) into
+   * postgres for a single user. Mirrors MivApi.load but reads expert fields
+   * from ae-std/person.jsonld and walks the work files passed in.
    *
    * Expects `files` to contain a `personAeStd` entry (path to
    * ae-std/person.jsonld) and zero or more `work` entries (paths to
    * ae-std/rel/{relationshipUri}.jsonld).
+   *
+   * All file reads happen before the transaction opens. Inside the
+   * transaction, lookup uris are seeded first (sorted), then works are
+   * upserted in work_id order. The transaction is retried on deadlock.
+   *
+   * @param {Object} opts
+   * @param {String} opts.user user email
+   * @param {Object} [opts.metadata={}] parsed metadata.json for the user
+   * @param {Object[]} [opts.files=[]] personAeStd + work file entries
+   * @returns {Promise}
    */
   async load({ user, metadata={}, files=[] }) {
     const pgClient = new PgClient();
@@ -378,34 +422,25 @@ class SitefarmApi {
     const yearWeek = getYearWeek({allValues: true, asString: true}).yearWeek;
 
     try {
-      await pgClient.query('BEGIN');
+      const entries = await this.buildWorkEntries(workFiles);
+      const workTypeUris = sortedUnique(entries.flatMap(e => e.workRecord.work_type_uris));
+      const roleTypeUris = sortedUnique(entries.flatMap(e => e.roles.map(r => r.role_type_uri)));
 
-      if (userProfileRecord?.expert_id) {
-        await this.user.upsertUserProfile(pgClient, userProfileRecord, yearWeek);
-      }
+      await withTxnRetry(pgClient, async client => {
+        await seedLookupUris(client, `${this.schema}.work_type`, workTypeUris);
+        await seedLookupUris(client, `${this.schema}.role_type`, roleTypeUris);
 
-      for (const file of workFiles) {
-        let workDoc = await PgJsonld.readJson(file.path);
-        if (!workDoc) continue;
-
-        // ae-std rel files are JSON arrays; normalize first.
-        if (Array.isArray(workDoc)) {
-          workDoc = this.normalizeAeStdWorkDoc(workDoc);
-          if (!workDoc) continue;
+        if (userProfileRecord?.expert_id) {
+          await this.user.upsertUserProfile(client, userProfileRecord, yearWeek);
         }
 
-        const workRecord = this.buildWorkRecord(workDoc);
-        if (!workRecord?.work_id) continue;
+        for (const { workRecord, roles } of entries) {
+          await this.upsertWork(client, workRecord, yearWeek);
+          await this.replaceWorkRoles(client, workRecord.work_id, roles);
+        }
+      }, { logContext: { user, projection: 'sitefarm' } });
 
-        await this.upsertWork(pgClient, workRecord, yearWeek);
-        await this.replaceWorkRoles(pgClient, workRecord.work_id, this.buildWorkRoles(workDoc));
-      }
-
-      await pgClient.query('COMMIT');
-      logger.info({ user, workCount: workFiles.length }, 'Sitefarm postgres load completed');
-    } catch (error) {
-      await pgClient.query('ROLLBACK');
-      throw error;
+      logger.info({ user, workCount: entries.length }, 'Sitefarm postgres load completed');
     } finally {
       await pgClient.end();
     }
